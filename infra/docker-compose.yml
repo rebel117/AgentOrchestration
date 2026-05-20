@@ -1,0 +1,73 @@
+version: "3.8"
+
+services:
+  # Main orchestration API
+  orchestrator:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      - AO_REDIS_URL=redis://redis:6379
+      - AO_DB_URL=postgres://agent:agent@postgres:5432/ao
+    depends_on:
+      - redis
+      - postgres
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+    tmpfs:
+      - /tmp:rw,size=64m
+
+  # --- Sidecar services (read-only root filesystem) ---
+
+  # Metrics exporter sidecar
+  metrics-exporter:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: ["python", "-m", "src.common.metrics"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,size=32m
+    environment:
+      - AO_METRICS_PORT=9090
+    depends_on:
+      - orchestrator
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:9090/metrics')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # Log collector sidecar
+  log-collector:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: ["python", "-m", "src.common.logging"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,size=32m
+      - /var/log/agent:rw,noexec,size=64m
+    environment:
+      - AO_LOG_DIR=/var/log/agent
+    depends_on:
+      - orchestrator
+
+  # Health monitor sidecar
+  health-monitor:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile
+    command: ["python", "-c", "import time; from src.api.server import create_app; time.sleep(999999)"]
+    read_only: true
+    tmpfs:
+      - /tmp:rw,noexec,size=16m
+    environment:
+      - AO_HEALTH_INTERVAL=30
+    depends_on:
+      - orchestrator
