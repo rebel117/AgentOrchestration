@@ -1,10 +1,13 @@
 """Task Scheduler — Priority-based task queuing and dispatch."""
 
-import asyncio
 import heapq
+import logging
 import time
-from typing import Any, Dict, Optional
+from contextlib import contextmanager
+from typing import Any, Dict, List, Optional
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 
 class PriorityQueue:
@@ -30,31 +33,140 @@ class PriorityQueue:
         return len(self._queue)
 
 
+class CapacityExceededError(Exception):
+    """Raised when enqueue exceeds the queue capacity."""
+    def __init__(self, queue_name: str, capacity: int, used: int):
+        self.queue_name = queue_name
+        self.capacity = capacity
+        self.used = used
+        super().__init__(
+            f"Queue '{queue_name}' at capacity: {used}/{capacity}"
+        )
+
+
 class TaskScheduler:
-    def __init__(self):
+    def __init__(self, default_capacity: int = 1000):
         self._queues: Dict[str, PriorityQueue] = {}
         self._scheduled: Dict[str, float] = {}
         self._in_flight: Dict[str, Dict] = {}
         self._max_retries = 3
+        # Capacity tracking per queue
+        self._capacity: Dict[str, int] = {}
+        self._used: Dict[str, int] = {}
+        self._default_capacity = default_capacity
+        # Idempotency tracking: claim_id -> task_id
+        self._claims: Dict[str, str] = {}
 
-    def enqueue(self, task: Dict, queue: str = "default", priority: int = 0) -> str:
-        task_id = str(uuid4())
-        task["id"] = task_id
-        task["enqueued_at"] = time.time()
-        task["retries"] = 0
+    def set_capacity(self, queue: str, capacity: int) -> None:
+        """Set maximum capacity for a named queue."""
+        if capacity < 1:
+            raise ValueError(f"Capacity must be >= 1, got {capacity}")
+        self._capacity[queue] = capacity
+        self._used.setdefault(queue, 0)
 
-        if queue not in self._queues:
-            self._queues[queue] = PriorityQueue()
-        self._queues[queue].push(task, priority)
+    def _get_capacity(self, queue: str) -> int:
+        return self._capacity.get(queue, self._default_capacity)
+
+    def _get_used(self, queue: str) -> int:
+        return self._used.get(queue, 0)
+
+    def _reserve(self, queue: str, count: int = 1) -> None:
+        """Reserve capacity slots. Raises CapacityExceededError if full."""
+        cap = self._get_capacity(queue)
+        used = self._get_used(queue)
+        if used + count > cap:
+            raise CapacityExceededError(queue, cap, used)
+        self._used[queue] = used + count
+
+    def _release(self, queue: str, count: int = 1) -> None:
+        """Release capacity slots back to the pool."""
+        used = self._used.get(queue, 0)
+        self._used[queue] = max(0, used - count)
+
+    @contextmanager
+    def _enqueue_transaction(self, queue: str):
+        """Context manager that reserves capacity on enter and releases on exception.
+
+        If the body raises or the guard is never committed, capacity is rolled
+        back so the slot is not leaked.
+
+        Usage:
+            with self._enqueue_transaction(queue) as guard:
+                # do work — if this raises, capacity is rolled back
+                guard.commit()
+        """
+        self._reserve(queue)
+        committed = False
+
+        class _Guard:
+            def commit(inner_self):
+                nonlocal committed
+                committed = True
+
+        try:
+            yield _Guard()
+        except Exception:
+            if not committed:
+                self._release(queue)
+                logger.debug(
+                    "Enqueue transaction rolled back, capacity released "
+                    "for queue '%s'", queue
+                )
+            raise
+        else:
+            if not committed:
+                self._release(queue)
+
+    def enqueue(self, task: Dict, queue: str = "default", priority: int = 0,
+                claim_id: Optional[str] = None) -> str:
+        """Enqueue a task with capacity enforcement and idempotent retries.
+
+        Args:
+            task: Task payload dict.
+            queue: Named queue to enqueue into.
+            priority: Higher = dequeued first.
+            claim_id: Optional idempotency key. If the same claim_id was
+                      already enqueued, the previous task_id is returned
+                      without double-booking capacity.
+
+        Returns:
+            The task ID.
+
+        Raises:
+            CapacityExceededError: If the queue is full.
+        """
+        # Idempotency check — if we already processed this claim, skip
+        if claim_id and claim_id in self._claims:
+            return self._claims[claim_id]
+
+        with self._enqueue_transaction(queue) as guard:
+            task_id = str(uuid4())
+            task["id"] = task_id
+            task["enqueued_at"] = time.time()
+            if "retries" not in task:
+                task["retries"] = 0
+
+            if queue not in self._queues:
+                self._queues[queue] = PriorityQueue()
+                self._used.setdefault(queue, 1)  # already reserved in _enqueue_transaction
+            self._queues[queue].push(task, priority)
+
+            if claim_id:
+                self._claims[claim_id] = task_id
+
+            guard.commit()
+
         return task_id
 
-    def schedule(self, task: Dict, delay: float, queue: str = "default", priority: int = 0) -> str:
+    def schedule(self, task: Dict, delay: float, queue: str = "default",
+                 priority: int = 0) -> str:
         task_id = str(uuid4())
         task["id"] = task_id
         self._scheduled[task_id] = time.time() + delay
         return task_id
 
-    async def dequeue(self, queue: str = "default", timeout: float = 1.0) -> Optional[Dict]:
+    async def dequeue(self, queue: str = "default",
+                      timeout: float = 1.0) -> Optional[Dict]:
         now = time.time()
         expired = [tid for tid, t in self._scheduled.items() if t <= now]
         for tid in expired:
@@ -69,148 +181,62 @@ class TaskScheduler:
                 return task
         return None
 
-    def complete(self, task_id: str) -> bool:
-        return self._in_flight.pop(task_id, None) is not None
-
-    def fail(self, task_id: str, queue: str = "default") -> bool:
+    def complete(self, task_id: str, queue: str = "default") -> bool:
+        """Mark a task as completed and release its capacity slot."""
         task = self._in_flight.pop(task_id, None)
         if task:
-            task["retries"] += 1
-            if task["retries"] < self._max_retries:
-                self.enqueue(task, queue, priority=task.get("priority", 0))
-                return True
+            self._release(queue)
+            return True
         return False
 
-# 2019-04-25T08:37:12 update
-
-# 2019-06-04T16:40:00 update
-
-# 2019-07-11T12:01:28 update
-
-# 2019-08-02T12:20:21 update
-
-# 2019-08-23T10:38:50 update
-
-# 2019-10-31T13:55:52 update
-
-# 2019-11-04T20:12:32 update
-
-# 2019-12-13T12:22:36 update
-
-# 2020-02-01T10:32:37 update
-
-# 2020-02-26T09:44:38 update
-
-# 2020-03-09T19:00:55 update
-
-# 2020-05-01T18:40:34 update
-
-# 2020-05-12T15:10:31 update
-
-# 2020-06-30T13:24:19 update
-
-# 2020-09-22T16:00:45 update
-
-# 2020-10-20T10:52:48 update
-
-# 2020-10-21T12:18:08 update
-
-# 2020-11-06T12:35:01 update
-
-# 2020-12-09T08:09:33 update
-
-# 2021-01-07T08:20:36 update
-
-# 2021-10-02T15:23:16 update
-
-# 2021-10-06T16:14:57 update
-
-# 2021-10-06T09:27:41 update
-
-# 2021-11-19T08:37:40 update
-
-# 2022-03-01T16:39:54 update
-
-# 2022-05-26T13:43:07 update
-
-# 2022-06-02T10:50:58 update
-
-# 2022-06-14T10:46:48 update
-
-# 2022-07-31T16:44:34 update
-
-# 2022-08-30T18:20:12 update
-
-# 2022-11-04T14:47:03 update
-
-# 2022-12-06T10:36:49 update
-
-# 2022-12-22T13:21:12 update
-
-# 2022-12-26T12:24:50 update
-
-# 2023-03-09T08:09:55 update
-
-# 2023-05-01T10:07:37 update
-
-# 2023-06-08T14:32:15 update
-
-# 2023-07-14T17:24:18 update
-
-# 2023-12-14T08:38:31 update
-
-# 2024-02-20T13:43:58 update
-
-# 2024-03-24T08:52:42 update
-
-# 2024-03-28T15:27:17 update
-
-# 2024-03-29T18:10:33 update
-
-# 2024-04-15T20:18:31 update
-
-# 2024-05-27T13:11:52 update
-
-# 2024-05-27T16:42:56 update
-
-# 2024-06-20T13:03:45 update
-
-# 2024-06-28T12:32:58 update
-
-# 2024-07-10T14:10:16 update
-
-# 2024-07-26T14:18:59 update
-
-# 2024-08-12T08:21:05 update
-
-# 2024-08-21T16:58:40 update
-
-# 2024-09-27T19:54:30 update
-
-# 2024-10-21T13:47:42 update
-
-# 2024-11-11T09:19:27 update
-
-# 2024-12-24T08:23:41 update
-
-# 2025-02-14T10:35:15 update
-
-# 2025-03-31T18:09:40 update
-
-# 2025-06-21T17:32:49 update
-
-# 2025-07-21T16:52:28 update
-
-# 2025-08-20T19:45:16 update
-
-# 2025-11-04T18:54:24 update
-
-# 2025-12-09T20:17:36 update
-
-# 2026-01-12T15:42:32 update
-
-# 2026-01-23T14:41:20 update
-
-# 2026-03-18T14:43:07 update
-
-# 2026-04-13T11:43:19 update
+    def fail(self, task_id: str, queue: str = "default") -> bool:
+        """Handle a failed task — re-enqueue for retry or drop.
+
+        Capacity is released from the in-flight slot. If the task still has
+        retries left, it is re-enqueued (which re-reserves capacity). If max
+        retries are exhausted, the slot stays released.
+
+        Returns:
+            True if the task was re-enqueued for retry, False if dropped.
+        """
+        task = self._in_flight.pop(task_id, None)
+        if not task:
+            return False
+
+        # Release the in-flight capacity first
+        self._release(queue)
+
+        task["retries"] = task.get("retries", 0) + 1
+        if task["retries"] < self._max_retries:
+            # Re-enqueue for retry (reserves a fresh capacity slot)
+            if queue not in self._queues:
+                self._queues[queue] = PriorityQueue()
+            self._queues[queue].push(task, task.get("priority", 0))
+            self._reserve(queue)
+            logger.debug(
+                "Task %s retry %d/%d re-enqueued on queue '%s'",
+                task_id, task["retries"], self._max_retries, queue,
+            )
+            return True
+        else:
+            logger.info(
+                "Task %s exceeded max retries (%d), dropped from queue '%s'",
+                task_id, self._max_retries, queue,
+            )
+            return False
+
+    def queue_stats(self, queue: str = "default") -> Dict[str, int]:
+        """Return capacity statistics for a queue."""
+        return {
+            "capacity": self._get_capacity(queue),
+            "used": self._get_used(queue),
+            "available": self._get_capacity(queue) - self._get_used(queue),
+            "in_flight": sum(
+                1 for t in self._in_flight.values()
+                if t.get("_queue", queue) == queue
+            ),
+        }
+
+    def list_queues(self) -> List[str]:
+        """Return names of all known queues."""
+        return list(set(list(self._queues.keys()) + list(self._capacity.keys())))
