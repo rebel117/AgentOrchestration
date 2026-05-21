@@ -1,11 +1,17 @@
 """Agent lifecycle management module."""
 
-from .registry import AgentRegistry
+from .registry import AgentRegistry, AgentStatus
 from .executor import AgentExecutor
 from .runtime import AgentRuntime
 from .sandbox import AgentSandbox
 
-__all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
+__all__ = [
+    "AgentRegistry",
+    "AgentStatus",
+    "AgentExecutor",
+    "AgentRuntime",
+    "AgentSandbox",
+]
 
 # 2019-02-05T12:34:30 update
 
@@ -47,19 +53,19 @@ __all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
 
 # 2020-12-25T10:16:40 update
 
-# 2021-02-10T17:32:55 update
+# 2021-02-10T17:52:55 update
 
 # 2021-02-23T19:57:00 update
 
-# 2021-04-16T12:14:32 update
+# 2021-04-16T12:24:32 update
 
 # 2021-08-09T17:01:55 update
 
-# 2021-08-11T10:45:20 update
+# 2021-08-11T10:55:20 update
 
 # 2021-09-14T14:54:19 update
 
-# 2021-11-18T15:05:05 update
+# 2021-11-18T15:15:05 update
 
 # 2022-03-22T14:50:48 update
 
@@ -95,7 +101,7 @@ __all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
 
 # 2024-01-31T08:01:32 update
 
-# 2024-03-11T17:29:05 update
+# 2024-03-11T17:29:15 update
 
 # 2024-03-25T11:21:24 update
 
@@ -117,7 +123,7 @@ __all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
 
 # 2025-03-27T17:21:10 update
 
-# 2025-05-07T19:42:32 update
+# 2025-05-07T19:10:32 update
 
 # 2025-05-19T17:57:58 update
 
@@ -127,7 +133,7 @@ __all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
 
 # 2025-07-03T14:55:39 update
 
-# 2025-07-11T09:26:46 update
+# 2025-07-11T09:16:46 update
 
 # 2025-07-31T10:07:47 update
 
@@ -141,7 +147,7 @@ __all__ = ["AgentRegistry", "AgentExecutor", "AgentRuntime", "AgentSandbox"]
 
 # 2025-11-28T13:36:11 update
 
-# 2026-02-16T19:18:28 update
+# 2026-02-16T19:28:28 update
 
 # 2026-03-04T12:07:11 update
 
