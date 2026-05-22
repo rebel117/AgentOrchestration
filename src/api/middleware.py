@@ -42,6 +42,40 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
 
+
+class UploadMiddleware(BaseHTTPMiddleware):
+    """Middleware that validates multipart boundary before buffering uploads.
+
+    Rejects requests with invalid or missing multipart boundaries early,
+    before any expensive buffering or processing occurs.
+    """
+    MAX_UPLOAD_SIZE = 100 * 1024 * 1024  # 100 MB
+
+    async def dispatch(self, request: Request, call_next: Callable) -> Response:
+        content_type = request.headers.get("content-type", "")
+
+        if content_type.startswith("multipart/form-data"):
+            if "boundary=" not in content_type:
+                logger.warning("Multipart upload rejected: missing boundary in Content-Type")
+                return Response(status_code=400, content="Invalid multipart request: missing boundary")
+
+            boundary = content_type.split("boundary=")[-1].strip()
+            if not boundary or len(boundary) > 70:
+                logger.warning("Multipart upload rejected: invalid boundary (%d chars)", len(boundary) if boundary else 0)
+                return Response(status_code=400, content="Invalid multipart request: malformed boundary")
+
+            # Check content-length if available
+            content_length = request.headers.get("content-length")
+            if content_length:
+                try:
+                    if int(content_length) > self.MAX_UPLOAD_SIZE:
+                        logger.warning("Upload rejected: content-length %s exceeds max %d", content_length, self.MAX_UPLOAD_SIZE)
+                        return Response(status_code=413, content="Upload too large")
+                except ValueError:
+                    return Response(status_code=400, content="Invalid Content-Length header")
+
+        return await call_next(request)
+
 class LoggingMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         start = time.time()
