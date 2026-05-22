@@ -7,6 +7,8 @@ from typing import Any, Callable, Dict, Optional
 
 def task(name: Optional[str] = None, retries: int = 0, timeout: int = 300):
     """Decorator for marking a method as an agent task handler."""
+    if timeout is not None and timeout <= 0:
+        raise ValueError(f"Task timeout must be a positive number, got {timeout}")
     def decorator(func: Callable) -> Callable:
         func.__task_config__ = {
             "name": name or func.__name__,
