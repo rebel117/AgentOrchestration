@@ -31,6 +31,28 @@ class TestMetricsCollector:
         duration = self.metrics.stop_timer("operation")
         assert duration > 0.005
 
+
+    def test_increment_rejects_negative_value(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            self.metrics.increment("requests.total", -1)
+
+    def test_increment_rejects_negative_zero_is_ok(self):
+        self.metrics.increment("requests.total", 0)
+        snapshot = self.metrics.snapshot()
+        assert snapshot["counters"]["requests.total"] == 0
+
+    def test_increment_rejects_negative_large_negative(self):
+        with pytest.raises(ValueError, match="non-negative"):
+            self.metrics.increment("requests.total", -100)
+
+    def test_counter_does_not_change_after_rejected_negative(self):
+        self.metrics.increment("requests.total", 5)
+        with pytest.raises(ValueError):
+            self.metrics.increment("requests.total", -3)
+        snapshot = self.metrics.snapshot()
+        assert snapshot["counters"]["requests.total"] == 5
+
+
 # 2019-07-16T09:29:21 update
 
 # 2019-09-09T13:35:42 update

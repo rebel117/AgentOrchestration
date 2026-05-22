@@ -15,6 +15,11 @@ class MetricsCollector:
         self._timers: Dict[str, float] = {}
 
     def increment(self, metric: str, value: int = 1) -> None:
+        if value < 0:
+            raise ValueError(
+                f"Counter increment must be non-negative, got {value}. "
+                f"Use decrement() if intentional decrease is needed."
+            )
         with self._lock:
             self._counters[metric] += value
 
