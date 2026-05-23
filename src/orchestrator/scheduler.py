@@ -81,6 +81,223 @@ class TaskScheduler:
                 return True
         return False
 
+
+
+import threading
+import hashlib
+from collections import deque
+
+
+class ReconciliationAuditRecord:
+    """Bounded audit record for reconciliation decisions."""
+
+    __slots__ = ("timestamp", "node_id", "action", "reason", "queue_name", "task_count")
+
+    def __init__(self, timestamp, node_id, action, reason, queue_name="default", task_count=0):
+        self.timestamp = timestamp
+        self.node_id = node_id
+        self.action = action
+        self.reason = reason
+        self.queue_name = queue_name
+        self.task_count = task_count
+
+    def to_dict(self):
+        return {
+            "ts": round(self.timestamp, 3),
+            "node": self.node_id,
+            "action": self.action,
+            "reason": self.reason,
+            "queue": self.queue_name,
+            "count": self.task_count,
+        }
+
+
+class ReconciliationScheduler:
+    """Periodic reconciliation scheduler with startup stagger guard.
+
+    When multiple nodes start at the same time they each schedule
+    periodic reconciliation jobs. Without staggering, every node fires
+    its reconciliation at the same wall-clock instant, which causes
+    duplicate state scans, redundant queue scans, and thundering-herd
+    load spikes on shared resources.
+
+    The stagger guard computes a per-node jitter window derived from
+    the node identity so that reconciliation is spread evenly across
+    the base interval.  The guard also rejects stale or duplicate
+    reconciliation triggers that arrive before the node's scheduled
+    slot, and records bounded audit metadata for observability.
+    """
+
+    MAX_AUDIT_RECORDS = 256
+
+    def __init__(
+        self,
+        node_id: str = "node-0",
+        base_interval: float = 60.0,
+        stagger_window: float = 30.0,
+    ):
+        self.node_id = node_id
+        self.base_interval = base_interval
+        self.stagger_window = min(stagger_window, base_interval * 0.5)
+
+        # Derived jitter offset — deterministic per node_id so the same
+        # node always lands in the same slot after a restart.
+        digest = int(hashlib.sha256(node_id.encode()).hexdigest(), 16)
+        self._jitter_offset = (digest % 1000) / 1000.0 * self.stagger_window
+
+        self._startup_time: float = 0.0
+        self._last_reconcile: Optional[float] = None
+        self._reconcile_generation = 0
+        self._started = False
+        self._lock = threading.Lock()
+        self._audit: deque = deque(maxlen=self.MAX_AUDIT_RECORDS)
+        self._scheduler = TaskScheduler()
+
+    # ---- stagger helpers ------------------------------------------------
+
+    def _startup_deadline(self) -> float:
+        """Earliest time this node may run its first reconcile after startup."""
+        return self._startup_time + self._jitter_offset
+
+    def _next_allowed(self, now: float) -> float:
+        """Earliest wall-clock time the next reconcile is permitted."""
+        if self._last_reconcile is None:
+            # First reconcile: must wait for the startup jitter offset.
+            return self._startup_deadline()
+        # Subsequent reconciles: must wait at least base_interval since
+        # the last accepted reconcile.
+        return self._last_reconcile + self.base_interval
+
+    def can_reconcile(self, now: Optional[float] = None) -> bool:
+        """Check whether the node is inside its scheduled reconcile slot.
+
+        Rejects stale (too early) and duplicate (same generation) triggers.
+        """
+        if now is None:
+            now = time.time()
+
+        with self._lock:
+            if not self._started:
+                # Node hasn't completed startup yet — defer.
+                self._audit.append(
+                    ReconciliationAuditRecord(
+                        now, self.node_id, "deferred",
+                        "startup_not_complete",
+                    )
+                )
+                return False
+
+            next_allowed = self._next_allowed(now)
+            if now < next_allowed:
+                self._audit.append(
+                    ReconciliationAuditRecord(
+                        now, self.node_id, "deferred",
+                        f"before_stagger_next={round(next_allowed, 3)}",
+                    )
+                )
+                return False
+
+            return True
+
+    def reconcile(self, queues_to_scan: Optional[list] = None, now: Optional[float] = None) -> dict:
+        """Run a stagger-guarded reconciliation pass.
+
+        Returns a dict with:
+          - ``accepted`` (bool): whether the pass was allowed to run.
+          - ``reason`` (str): human-readable explanation.
+          - ``generation`` (int): monotonic generation counter.
+          - ``scanned`` (list): queues that were reconciled.
+        """
+        if now is None:
+            now = time.time()
+        if queues_to_scan is None:
+            queues_to_scan = ["default"]
+
+        with self._lock:
+            if not self._started:
+                record = ReconciliationAuditRecord(
+                    now, self.node_id, "rejected",
+                    "startup_not_complete", task_count=0,
+                )
+                self._audit.append(record)
+                return {
+                    "accepted": False,
+                    "reason": "node startup not complete",
+                    "generation": self._reconcile_generation,
+                    "scanned": [],
+                }
+
+            next_allowed = self._next_allowed(now)
+            if now < next_allowed:
+                record = ReconciliationAuditRecord(
+                    now, self.node_id, "rejected",
+                    f"before_stagger_next={round(next_allowed, 3)}",
+                    task_count=0,
+                )
+                self._audit.append(record)
+                return {
+                    "accepted": False,
+                    "reason": f"stagger guard: next allowed at {round(next_allowed, 3)}",
+                    "generation": self._reconcile_generation,
+                    "scanned": [],
+                }
+
+            # --- allowed: run reconciliation ---
+            self._reconcile_generation += 1
+            gen = self._reconcile_generation
+            self._last_reconcile = now
+
+            scanned = []
+            total_tasks = 0
+            for q in queues_to_scan:
+                count = len(self._scheduler._queues.get(q, []))
+                total_tasks += count
+                scanned.append({"queue": q, "depth": count})
+
+            record = ReconciliationAuditRecord(
+                now, self.node_id, "reconciled",
+                f"generation={gen}",
+                queue_name=",".join(queues_to_scan),
+                task_count=total_tasks,
+            )
+            self._audit.append(record)
+
+            return {
+                "accepted": True,
+                "reason": "ok",
+                "generation": gen,
+                "scanned": scanned,
+            }
+
+    def mark_started(self) -> None:
+        """Signal that the node has finished startup."""
+        with self._lock:
+            self._startup_time = time.time()
+            self._started = True
+            self._audit.append(
+                ReconciliationAuditRecord(
+                    self._startup_time, self.node_id, "started",
+                    "node_startup_complete",
+                )
+            )
+
+    def get_audit_log(self, limit: int = 50) -> list:
+        """Return the last *limit* audit records (oldest first)."""
+        with self._lock:
+            records = list(self._audit)
+            return [r.to_dict() for r in records[-limit:]]
+
+    @property
+    def generation(self) -> int:
+        with self._lock:
+            return self._reconcile_generation
+
+    @property
+    def last_reconcile(self) -> Optional[float]:
+        with self._lock:
+            return self._last_reconcile
+
+
 # 2019-04-25T08:37:12 update
 
 # 2019-06-04T16:40:00 update
