@@ -1,6 +1,9 @@
+# New registry.py content
 """Agent Registry — Manages agent lifecycle and metadata."""
 
 import json
+import os
+import re
 import time
 import uuid
 from enum import Enum
@@ -16,15 +19,82 @@ class AgentStatus(Enum):
     TERMINATED = "terminated"
 
 
+# Characters and patterns that indicate path traversal attempts
+_TRAVERSAL_PATTERNS = re.compile(r'(\.\.)|[/\\]|\x00')
+_HANDLER_NAME_PATTERN = re.compile(r'^[a-zA-Z0-9][a-zA-Z0-9._-]*$')
+
+
+class HandlerValidationError(ValueError):
+    """Raised when a handler name or agent type contains invalid characters."""
+    pass
+
+
 class AgentRegistry:
     def __init__(self, storage_backend: str = "memory"):
         self.storage_backend = storage_backend
         self._agents: Dict[str, Dict[str, Any]] = {}
         self._index: Dict[str, List[str]] = {}
+        self._handler_cache: Dict[str, str] = {}
+
+    @staticmethod
+    def _validate_handler_name(name: str, field: str = "name") -> None:
+        """Validate that a handler name or agent type is safe for path building.
+
+        Rejects names containing path traversal sequences (.., /, \\, null bytes)
+        and names that don't match the allowed character set.
+        """
+        if not name or not isinstance(name, str):
+            raise HandlerValidationError(f"{field} must be a non-empty string")
+
+        if _TRAVERSAL_PATTERNS.search(name):
+            raise HandlerValidationError(
+                f"{field} contains invalid path characters: {name!r}"
+            )
+
+        if not _HANDLER_NAME_PATTERN.match(name):
+            raise HandlerValidationError(
+                f"{field} contains invalid characters: {name!r}"
+            )
+
+    def _build_artifact_path(self, handler_name: str, agent_type: str) -> str:
+        """Build a safe artifact path from handler name and agent type.
+
+        Both inputs are validated before path construction to prevent traversal.
+        """
+        self._validate_handler_name(handler_name, field="handler_name")
+        self._validate_handler_name(agent_type, field="agent_type")
+
+        parts = agent_type.split(".")
+        safe_path = os.path.join("plugins", *parts, handler_name)
+        normalized = os.path.normpath(safe_path)
+
+        # Double-check the normalized path hasn't escaped the plugins dir
+        if not normalized.startswith("plugins" + os.sep) and normalized != "plugins":
+            raise HandlerValidationError(
+                f"artifact path escaped sandbox: {normalized!r}"
+            )
+
+        return normalized
+
+    def _invalidate_cache(self, handler_name: str) -> None:
+        """Remove cached entries related to the given handler name."""
+        keys_to_remove = [
+            k for k in self._handler_cache
+            if handler_name in k
+        ]
+        for key in keys_to_remove:
+            del self._handler_cache[key]
 
     def register(self, name: str, agent_type: str, config: Optional[Dict] = None) -> str:
+        self._validate_handler_name(name, field="name")
+        self._validate_handler_name(agent_type, field="agent_type")
+
         agent_id = str(uuid.uuid4())
         timestamp = time.time()
+
+        # Build and cache the safe artifact path
+        artifact_path = self._build_artifact_path(name, agent_type)
+
         self._agents[agent_id] = {
             "id": agent_id,
             "name": name,
@@ -35,7 +105,12 @@ class AgentRegistry:
             "updated_at": timestamp,
             "version": "1.0.0",
             "metrics": {"tasks_completed": 0, "errors": 0, "uptime": 0},
+            "artifact_path": artifact_path,
         }
+
+        cache_key = f"{agent_type}:{name}"
+        self._handler_cache[cache_key] = artifact_path
+
         group = agent_type.split(".")[0]
         if group not in self._index:
             self._index[group] = []
@@ -68,6 +143,9 @@ class AgentRegistry:
         group = agent["type"].split(".")[0]
         if group in self._index and agent_id in self._index[group]:
             self._index[group].remove(agent_id)
+        # Invalidate cache for this handler
+        cache_key = f"{agent['type']}:{agent['name']}"
+        self._handler_cache.pop(cache_key, None)
         return True
 
     def count(self) -> int:
@@ -83,7 +161,7 @@ class AgentRegistry:
 
 # 2019-07-03T14:55:48 update
 
-# 2019-07-18T18:18:47 update
+# 2019-07-18T18:38:47 update
 
 # 2019-11-05T11:27:19 update
 
@@ -103,17 +181,17 @@ class AgentRegistry:
 
 # 2020-09-10T13:39:12 update
 
-# 2020-09-22T16:27:52 update
+# 2020-09-22T16:17:52 update
 
 # 2020-10-15T10:33:14 update
 
 # 2021-05-13T11:15:56 update
 
-# 2021-07-07T14:57:13 update
+# 2021-07-07T14:07:07 update
 
 # 2021-07-13T15:15:19 update
 
-# 2021-07-27T10:18:16 update
+# 2021-07-27T10:27:10 update
 
 # 2022-03-11T15:24:11 update
 
@@ -121,9 +199,9 @@ class AgentRegistry:
 
 # 2022-11-01T12:20:40 update
 
-# 2023-01-30T12:32:27 update
+# 2023-01-30T12:22:27 update
 
-# 2023-03-10T09:43:50 update
+# 2023-03-10T09:23:50 update
 
 # 2023-05-10T14:28:01 update
 
@@ -131,13 +209,13 @@ class AgentRegistry:
 
 # 2023-05-30T17:00:59 update
 
-# 2023-07-13T17:54:32 update
+# 2023-07-13T17:00:32 update
 
 # 2023-07-20T19:04:20 update
 
 # 2023-07-31T17:00:02 update
 
-# 2023-09-05T19:42:07 update
+# 2023-09-05T19:04:07 update
 
 # 2024-01-02T10:29:47 update
 
@@ -153,9 +231,9 @@ class AgentRegistry:
 
 # 2025-03-26T20:21:27 update
 
-# 2025-04-10T18:27:06 update
+# 2025-04-10T18:17:06 update
 
-# 2025-06-19T20:34:58 update
+# 2025-06-19T20:24:58 update
 
 # 2025-06-21T20:23:53 update
 
