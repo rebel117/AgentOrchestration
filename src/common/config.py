@@ -20,7 +20,11 @@ class Config:
         prefix = "AO_"
         for key, value in os.environ.items():
             if key.startswith(prefix):
-                config_key = key[len(prefix):].lower().replace("_", ".")
+                raw = key[len(prefix):].lower()
+                # Double-underscore becomes a literal underscore,
+                # single underscore becomes a dot separator.
+                # e.g. AO_API__URL -> api_url, AO_API_URL -> api.url
+                config_key = raw.replace("__", "\x00").replace("_", ".").replace("\x00", "_")
                 self._set_nested(config_key, value)
 
     def _set_nested(self, key: str, value: Any) -> None:
