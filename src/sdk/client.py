@@ -24,7 +24,11 @@ class OrchestratorClient:
 
         try:
             with urlopen(req) as resp:
-                return json.loads(resp.read().decode())
+                raw = resp.read()
+                status = getattr(resp, "status", 200)
+                if status == 204 or not raw or not raw.strip():
+                    return {}
+                return json.loads(raw.decode())
         except HTTPError as e:
             return {"error": e.code, "message": e.reason}
 
