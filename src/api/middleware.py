@@ -11,11 +11,32 @@ logger = logging.getLogger(__name__)
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
+    """Validate bearer tokens including not-before, expiration, scope, and workspace checks.
+
+    The guard runs *before* the request reaches any handler. Invalid, stale,
+    anonymous, or insufficiently scoped principals are denied immediately —
+    fail-closed semantics.
+    """
+
     async def dispatch(self, request: Request, call_next: Callable) -> Response:
         if request.url.path.startswith("/api/v2") and request.url.path != "/api/v2/auth/token":
-            token = request.headers.get("Authorization", "")
-            if not token.startswith("Bearer "):
+            auth_header = request.headers.get("Authorization", "")
+            if not auth_header.startswith("Bearer "):
                 return Response(status_code=401, content="Unauthorized")
+
+            token_str = auth_header[len("Bearer "):].strip()
+            if not token_str:
+                return Response(status_code=401, content="Unauthorized")
+
+            from src.common.auth import validate_worker_token
+            claims, err = validate_worker_token(token_str)
+            if err:
+                logger.warning("Auth rejected: %s path=%s", err, request.url.path)
+                return Response(status_code=401, content=f"Unauthorized: {err}")
+
+            # Attach validated claims so downstream handlers can use them
+            request.state.token_claims = claims
+
         return await call_next(request)
 
 
