@@ -4,6 +4,7 @@ import asyncio
 import time
 from typing import Any, Callable, Dict, Optional
 from uuid import uuid4
+from src.common.sanitizer import build_safe_error_context
 
 
 class AgentExecutor:
@@ -24,7 +25,9 @@ class AgentExecutor:
                 result = await task_obj
                 self._results[execution_id] = result
             except Exception as e:
-                self._results[execution_id] = {"error": str(e)}
+                self._results[execution_id] = build_safe_error_context(
+                    execution_id=execution_id, agent_id=agent_id, error=e
+                )
             finally:
                 self._active_tasks.pop(execution_id, None)
         return execution_id

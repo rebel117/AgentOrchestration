@@ -7,6 +7,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from src.agent import AgentRegistry, AgentStatus
 from src.orchestrator.scheduler import TaskScheduler
+from src.common.sanitizer import build_safe_error_context
 
 logger = logging.getLogger(__name__)
 
@@ -68,9 +69,12 @@ class OrchestrationEngine:
             logger.info(f"Task {task_id} completed successfully")
 
         except Exception as e:
-            logger.error(f"Task {task_id} failed: {e}")
+            safe_ctx = build_safe_error_context(
+                task_id=task_id, agent_id=agent_id, error=e
+            )
+            logger.error(f"Task {task_id} failed: {e}", extra=safe_ctx)
             for hook in self._hooks["on_error"]:
-                await hook(task, e)
+                await hook(safe_ctx, e)
 
     async def _run_agent_task(self, agent: Dict, task: Dict) -> Any:
         loop = asyncio.get_event_loop()
