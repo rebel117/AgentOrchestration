@@ -1,0 +1,11 @@
+# Dependency Review Exception Manifest
+# Each exception must include: dependency, owner, reason, and expiration
+# Expired exceptions will cause CI to fail until removed or renewed.
+# PR title should reference the issue that authorized the exception.
+
+exceptions: []
+  # Example entry:
+  # - dependency: "example-pkg>=1.0"
+  #   owner: "engineering-team"
+  #   reason: "Required for legacy API compat until migration completes (issue #123)"
+  #   expiration: "2026-12-31"
