@@ -1,0 +1,17 @@
+# Line ending policy — all text files use LF
+# Generated files declare normalized LF endings for reproducible checksums
+* text=auto eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.toml text eol=lf
+*.cfg text eol=lf
+*.txt text eol=lf
+*.json text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+*.pyd binary
+*.so binary
+*.dll binary
+*.exe binary

@@ -1,0 +1,102 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        runner:
+          - ubuntu-latest
+          - macos-latest
+          - windows-latest
+        include:
+          - runner: ubuntu-latest
+            os: linux
+          - runner: macos-latest
+            os: macos
+          - runner: windows-latest
+            os: windows
+
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - name: Build package
+        run: uv build
+
+      - name: Normalize line endings and generate checksums
+        if: runner.os != 'Windows'
+        run: bash scripts/normalize-and-checksum.sh dist
+
+      - name: Normalize line endings and generate checksums (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash scripts/normalize-and-checksum.sh dist
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.os }}
+          path: |
+            dist/*
+            !dist/checksums.sha256
+
+      - name: Upload checksum
+        uses: actions/upload-artifact@v4
+        with:
+          name: checksum-${{ matrix.os }}
+          path: dist/checksums.sha256
+
+  verify-reproducibility:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all checksums
+        uses: actions/download-artifact@v4
+
+      - name: Compare checksums across runners
+        run: |
+          echo "=== Linux checksums ==="
+          cat checksum-linux/checksums.sha256
+          echo ""
+          echo "=== macOS checksums ==="
+          cat checksum-macos/checksums.sha256
+          echo ""
+          echo "=== Windows checksums ==="
+          cat checksum-windows/checksums.sha256
+          echo ""
+
+          # Compare Linux vs macOS
+          if ! diff checksum-linux/checksums.sha256 checksum-macos/checksums.sha256; then
+            echo "::error::Checksum drift detected between Linux and macOS builds"
+            exit 1
+          fi
+
+          # Compare Linux vs Windows
+          if ! diff checksum-linux/checksums.sha256 checksum-windows/checksums.sha256; then
+            echo "::error::Checksum drift detected between Linux and Windows builds"
+            exit 1
+          fi
+
+          echo "✓ All checksums match across Linux, macOS, and Windows runners"
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            release-linux/*
+            checksum-linux/checksums.sha256

@@ -166,3 +166,9 @@ docker-down:
 # 2025-12-22T19:04:57 update
 
 # 2026-03-13T13:35:41 update
+
+release: build
+	bash scripts/normalize-and-checksum.sh dist
+
+checksum: build
+	bash scripts/normalize-and-checksum.sh dist
